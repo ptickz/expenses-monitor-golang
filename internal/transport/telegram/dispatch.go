@@ -74,7 +74,17 @@ func (t *Bot) dispatch(ctx context.Context, _ *bot.Bot, u *models.Update) {
 			t.drafts.finish(in.chatID, in.userID)
 		}
 	case routeStaleCallback:
-		t.answerCallback(ctx, in.callbackID, "Кнопка устарела")
+		t.answerCallback(ctx, in.callbackID, "Кнопка неактуальна либо не относится к другому запросу")
+	case routeNotConfigured:
+		t.handleNotConfigured(ctx, in)
+	case routeSetupFirst:
+		t.handleSetupFirst(ctx, in)
+	case routeAdminStart:
+		t.handleAdminStart(ctx, in, configured)
+	case routeStart:
+		t.handleStart(ctx, in)
+	case routeFalseSetup:
+		t.handleFalseSetup(ctx, in)
 	}
 }
 
@@ -153,6 +163,9 @@ func pickRoute(in incoming, s sender, configured, hasDraft bool) route {
 			return routeSetupFirst
 		}
 		return routeUnknownInput
+	}
+	if in.kind == kindText || in.kind == kindOther {
+		return routeIgnored
 	}
 	if !configured {
 		return routeNotConfigured

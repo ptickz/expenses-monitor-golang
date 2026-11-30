@@ -21,7 +21,7 @@ generate:
 	sqlc generate
 
 test: test-db
-	go test -race ./...
+	go test -race -p 1 ./...
 
 test-db:
 	@set -a; . ./.env; set +a; \

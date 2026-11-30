@@ -127,3 +127,4 @@ func ValidateAccountName(s string) bool {
 	s = strings.TrimSpace(s)
 	return s != "" && !strings.EqualFold(s, SavingsAccountName) && utf8.RuneCountInString(s) <= 64
 }
+

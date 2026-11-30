@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 )
 
 const createUnion = `-- name: CreateUnion :one
@@ -47,4 +48,83 @@ type EnsureUnionParams struct {
 func (q *Queries) EnsureUnion(ctx context.Context, arg EnsureUnionParams) error {
 	_, err := q.db.Exec(ctx, ensureUnion, arg.AccountID, arg.CurrencyID)
 	return err
+}
+
+const listSpendUnions = `-- name: ListSpendUnions :many
+SELECT acu.id, a.title, c.code, c.minor_units,
+    EXISTS (
+        SELECT 1 FROM period_settings_unions psu
+        WHERE psu.union_id = acu.id AND psu.period_settings_id = (
+              SELECT id FROM period_settings
+              WHERE effective_from <= $1
+              ORDER BY effective_from DESC, id DESC
+              LIMIT 1
+          )
+    ) AS in_contour
+FROM account_currency_unions acu
+JOIN currencies c ON c.id = acu.currency_id
+JOIN accounts a ON a.id = acu.account_id
+WHERE acu.deleted_at IS NULL AND a.deleted_at IS NULL
+ORDER BY in_contour DESC, a.is_savings, a.title, c.code
+`
+
+type ListSpendUnionsRow struct {
+	ID         int32
+	Title      string
+	Code       string
+	MinorUnits int16
+	InContour  bool
+}
+
+func (q *Queries) ListSpendUnions(ctx context.Context, effectiveFrom time.Time) ([]ListSpendUnionsRow, error) {
+	rows, err := q.db.Query(ctx, listSpendUnions, effectiveFrom)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSpendUnionsRow
+	for rows.Next() {
+		var i ListSpendUnionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Code,
+			&i.MinorUnits,
+			&i.InContour,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const unionInContour = `-- name: UnionInContour :one
+SELECT EXISTS (
+    SELECT 1 FROM period_settings_unions psu
+    WHERE psu.union_id = acu.id AND psu.period_settings_id = (
+        SELECT id FROM period_settings
+        WHERE effective_from <= $2
+        ORDER BY effective_from DESC, id DESC
+        LIMIT 1
+    )
+) AS in_contour
+FROM account_currency_unions acu
+JOIN accounts a ON a.id = acu.account_id
+WHERE acu.id = $1 AND acu.deleted_at IS NULL AND a.deleted_at IS NULL
+`
+
+type UnionInContourParams struct {
+	ID            int32
+	EffectiveFrom time.Time
+}
+
+func (q *Queries) UnionInContour(ctx context.Context, arg UnionInContourParams) (bool, error) {
+	row := q.db.QueryRow(ctx, unionInContour, arg.ID, arg.EffectiveFrom)
+	var in_contour bool
+	err := row.Scan(&in_contour)
+	return in_contour, err
 }
