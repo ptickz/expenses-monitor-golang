@@ -24,6 +24,7 @@ const (
 	routeSetup
 	routeFalseSetup
 	routeUnknownInput
+	routeExpense
 )
 
 type sender struct {
@@ -57,34 +58,30 @@ func (t *Bot) dispatch(ctx context.Context, _ *bot.Bot, u *models.Update) {
 
 	d := t.drafts.get(in.chatID, in.userID)
 
-	switch pickRoute(in, s, configured, (d != nil)) {
+	switch pickRoute(in, s, configured, d != nil) {
 	case routeIgnored:
 		return
 	case routeSetup:
-		t.handleSetup(ctx, in, s)
+		err = t.handleSetup(ctx, in, s)
 	case routeDraft:
-		if in.kind == kindCallback {
-			t.answerCallback(ctx, in.callbackID, "")
-		}
-		done, err := d.flow.handle(ctx, t, d, in)
-		if err != nil {
-			t.logger.ErrorContext(ctx, "handle draft", slog.Any("err", err))
-		}
-		if done || (err != nil) {
-			t.drafts.finish(in.chatID, in.userID)
-		}
+		err = t.runDraft(ctx, d, in)
 	case routeStaleCallback:
 		t.answerCallback(ctx, in.callbackID, "Кнопка неактуальна либо не относится к другому запросу")
 	case routeNotConfigured:
-		t.handleNotConfigured(ctx, in)
+		err = t.handleNotConfigured(ctx, in)
 	case routeSetupFirst:
-		t.handleSetupFirst(ctx, in)
+		err = t.handleSetupFirst(ctx, in)
 	case routeAdminStart:
-		t.handleAdminStart(ctx, in, configured)
+		err = t.handleAdminStart(ctx, in, configured)
 	case routeStart:
-		t.handleStart(ctx, in)
+		err = t.handleStart(ctx, in)
 	case routeFalseSetup:
-		t.handleFalseSetup(ctx, in)
+		err = t.handleFalseSetup(ctx, in)
+	case routeExpense:
+		err = t.handleSpend(ctx, in, s)
+	}
+	if err != nil {
+		t.logger.ErrorContext(ctx, "handle update", slog.Any("err", err))
 	}
 }
 
@@ -155,9 +152,8 @@ func pickRoute(in incoming, s sender, configured, hasDraft bool) route {
 		case "/setup":
 			if !configured {
 				return routeSetup
-			} else {
-				return routeFalseSetup
 			}
+			return routeFalseSetup
 		}
 		if !configured {
 			return routeSetupFirst
@@ -172,6 +168,9 @@ func pickRoute(in incoming, s sender, configured, hasDraft bool) route {
 	}
 	if in.command == "/start" {
 		return routeStart
+	}
+	if in.command == "/expense" {
+		return routeExpense
 	}
 
 	return routeUnknownInput

@@ -15,6 +15,8 @@ var (
 	amountRegexp     = regexp.MustCompile(`^(\d+)(?:[.,](\d+))?$`)
 )
 
+const MaxMinorUnits = 9
+
 func ParseAmount(amount string, minorUnits int16) (int64, error) {
 	amount = strings.Join(strings.Fields(amount), "")
 	matches := amountRegexp.FindStringSubmatch(amount)

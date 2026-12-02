@@ -14,7 +14,7 @@ import (
 	"github.com/ptickz/expenses-monitor-golang/internal/period"
 )
 
-const startupMessage string = "Настройка бота. Займёт пару минут, 6 вопросов:\n" +
+const setupStartMessage string = "Настройка бота. Займёт пару минут, 6 вопросов:\n" +
 	"1. Валюта — в ней бот будет вести бюджет. Код из 3–4 букв: GEL, USD, USDT. " +
 	"Автоматически будете заведен сберегательный счет в этой валюте. " +
 	"Дополнительные валюты вы можете активировать позже.\n" +
@@ -33,19 +33,17 @@ const startupMessage string = "Настройка бота. Займёт пар�
 	"Если не отвечать 10 минут, настройка сбросится."
 
 const (
-	IncorrectInput        string = "Некорректный ввод"
-	CallbackWeekPrefix    string = "setup:week:"
-	CallbackConfirmPrefix string = "setup:confirm:"
+	callbackWeekPrefix string = "setup:week:"
 )
 
 const (
-	stepCurrency setupStep = iota
-	stepAccount
-	stepStartDay
-	stepWeekMode
-	stepTimeZone
-	stepWeeklyAmount
-	stepConfirm
+	setupStepCurrency setupStep = iota
+	setupStepAccount
+	setupStepStartDay
+	setupStepWeekMode
+	setupStepTimeZone
+	setupStepWeeklyAmount
+	setupStepConfirm
 )
 
 type setupStep int
@@ -63,37 +61,37 @@ type setupFlow struct {
 	weeklyAmount int64
 }
 
-func (t *Bot) handleSetup(ctx context.Context, in incoming, s sender) {
-	wctx := context.WithoutCancel(ctx)
+func (t *Bot) handleSetup(ctx context.Context, in incoming, s sender) error {
 	f := &setupFlow{adminID: s.userID}
 	d := &draft{authorID: in.userID, flow: f}
-	t.reply(ctx, in.chatID, startupMessage, nil)
-	d.messageID = t.reply(ctx, in.chatID, f.question(), nil)
-	t.drafts.start(
-		in.chatID,
-		in.userID,
-		d,
-		func() {
-			t.reply(wctx, in.chatID, "Время вышло, начните /setup заново", nil)
-		},
-	)
+	err := t.send(ctx, in.chatID, setupStartMessage)
+	if err != nil {
+		return err
+	}
+	d.messageID, err = t.reply(ctx, in.chatID, f.question(), f.keyboard())
+	if err != nil {
+		return err
+	}
+	t.startDraft(ctx, in, d)
+
+	return nil
 }
 
 func (f *setupFlow) handle(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
 	switch f.step {
-	case stepCurrency:
+	case setupStepCurrency:
 		return f.onCurrency(ctx, t, d, in)
-	case stepAccount:
+	case setupStepAccount:
 		return f.onAccount(ctx, t, d, in)
-	case stepStartDay:
+	case setupStepStartDay:
 		return f.onStartDay(ctx, t, d, in)
-	case stepWeekMode:
+	case setupStepWeekMode:
 		return f.onWeekMode(ctx, t, d, in)
-	case stepTimeZone:
+	case setupStepTimeZone:
 		return f.onTimeZone(ctx, t, d, in)
-	case stepWeeklyAmount:
+	case setupStepWeeklyAmount:
 		return f.onWeeklyAmount(ctx, t, d, in)
-	case stepConfirm:
+	case setupStepConfirm:
 		return f.onConfirm(ctx, t, d, in)
 	default:
 		return false, fmt.Errorf("unknown setup step %d", f.step)
@@ -102,7 +100,7 @@ func (f *setupFlow) handle(ctx context.Context, t *Bot, d *draft, in incoming) (
 
 func (f *setupFlow) onCurrency(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
 	if in.kind != kindText {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	currency, check, err := t.core.FindCurrency(ctx, in.text)
 	if err != nil {
@@ -119,10 +117,10 @@ func (f *setupFlow) onCurrency(ctx context.Context, t *Bot, d *draft, in incomin
 
 func (f *setupFlow) onAccount(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
 	if in.kind != kindText {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	if !core.ValidateAccountName(in.text) {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	f.accountTitle = in.text
 	return f.next(ctx, t, d, in)
@@ -130,21 +128,21 @@ func (f *setupFlow) onAccount(ctx context.Context, t *Bot, d *draft, in incoming
 
 func (f *setupFlow) onStartDay(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
 	if in.kind != kindText {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	n, err := strconv.Atoi(in.text)
 	if err != nil || !period.ValidateStartDay(n) {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	f.startDay = n
 	return f.next(ctx, t, d, in)
 }
 
 func (f *setupFlow) onWeekMode(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
-	if in.kind != kindCallback || in.messageID != d.messageID {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+	if in.kind != kindCallback {
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
-	modeInput, check := strings.CutPrefix(in.callbackData, CallbackWeekPrefix)
+	modeInput, check := strings.CutPrefix(in.callbackData, callbackWeekPrefix)
 	m := period.WeekMode(modeInput)
 	if !check || !m.Valid() {
 		return false, fmt.Errorf("unexpected week mode callback %q", in.callbackData)
@@ -155,11 +153,11 @@ func (f *setupFlow) onWeekMode(ctx context.Context, t *Bot, d *draft, in incomin
 
 func (f *setupFlow) onTimeZone(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
 	if in.kind != kindText {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	loc, ok := core.ParseTimeZone(in.text)
 	if !ok {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	f.timeZone = loc.String()
 	return f.next(ctx, t, d, in)
@@ -167,22 +165,22 @@ func (f *setupFlow) onTimeZone(ctx context.Context, t *Bot, d *draft, in incomin
 
 func (f *setupFlow) onWeeklyAmount(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
 	if in.kind != kindText {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	amount, err := money.ParseAmount(in.text, f.minorUnits)
 	if err != nil {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	f.weeklyAmount = amount
 	return f.next(ctx, t, d, in)
 }
 
 func (f *setupFlow) onConfirm(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
-	if in.kind != kindCallback || in.messageID != d.messageID {
-		return f.reject(ctx, t, d, in, IncorrectInput)
+	if in.kind != kindCallback {
+		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	t.removeKeyboard(ctx, in.chatID, in.messageID)
-	confirmInput, check := strings.CutPrefix(in.callbackData, CallbackConfirmPrefix)
+	confirmInput, check := strings.CutPrefix(in.callbackData, callbackConfirmPrefix)
 	if !check {
 		return false, fmt.Errorf("unexpected confirm callback %q", in.callbackData)
 	}
@@ -190,8 +188,7 @@ func (f *setupFlow) onConfirm(ctx context.Context, t *Bot, d *draft, in incoming
 	case "true":
 		return f.save(ctx, t, in)
 	case "false":
-		t.reply(ctx, in.chatID, "Настройка отменена", nil)
-		return true, nil
+		return true, t.send(ctx, in.chatID, "Настройка отменена")
 	default:
 		return false, fmt.Errorf("unexpected confirm callback value %q", in.callbackData)
 	}
@@ -208,23 +205,22 @@ func (f *setupFlow) save(ctx context.Context, t *Bot, in incoming) (bool, error)
 		WeeklyAmount: f.weeklyAmount,
 	}, time.Now())
 	if errors.Is(err, core.ErrAlreadyConfigured) {
-		t.reply(ctx, in.chatID, "Бот уже был настроен", nil)
-		return true, nil
+		return true, t.send(ctx, in.chatID, "Бот уже был настроен")
 	}
 	if errors.Is(err, core.ErrInvalidSetup) {
-		t.reply(ctx, in.chatID, "Данные не прошли проверку, перепроверьте и начните /setup заново", nil)
-		return true, nil
+		return true, t.send(ctx, in.chatID, coreCheckFailed)
 	}
 	if err != nil {
-		t.reply(ctx, in.chatID, "Не удалось сохранить, попробуйте позже", nil)
-		return true, err
+		return true, errors.Join(err, t.send(ctx, in.chatID, "Не удалось сохранить, попробуйте позже"))
 	}
-	t.reply(ctx, in.chatID, "✅ Настройка сохранена", nil)
-	return true, nil
+	return true, t.send(ctx, in.chatID, "✅ Настройка сохранена")
 }
 
 func (f *setupFlow) reject(ctx context.Context, t *Bot, d *draft, in incoming, text string) (bool, error) {
-	t.reply(ctx, in.chatID, text, nil)
+	err := t.send(ctx, in.chatID, text)
+	if err != nil {
+		return false, err
+	}
 	return f.ask(ctx, t, d, in)
 }
 
@@ -234,9 +230,9 @@ func (f *setupFlow) next(ctx context.Context, t *Bot, d *draft, in incoming) (bo
 }
 
 func (f *setupFlow) ask(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
-	messageID := t.reply(ctx, in.chatID, f.question(), f.keyboard())
-	if messageID == 0 {
-		return false, fmt.Errorf("send setup question")
+	messageID, err := t.reply(ctx, in.chatID, f.question(), f.keyboard())
+	if err != nil {
+		return false, err
 	}
 	t.removeKeyboard(ctx, in.chatID, d.messageID)
 	d.messageID = messageID
@@ -245,19 +241,19 @@ func (f *setupFlow) ask(ctx context.Context, t *Bot, d *draft, in incoming) (boo
 
 func (f *setupFlow) question() string {
 	switch f.step {
-	case stepCurrency:
+	case setupStepCurrency:
 		return "Введите код валюты. Пример: GEL, USD, USDT."
-	case stepAccount:
+	case setupStepAccount:
 		return "Введите название счёта (банка или платформы)."
-	case stepStartDay:
+	case setupStepStartDay:
 		return "Введите число месяца начала расчётного периода в диапазоне от 1 до 31."
-	case stepWeekMode:
+	case setupStepWeekMode:
 		return "Выберите расчётный режим для периода"
-	case stepTimeZone:
+	case setupStepTimeZone:
 		return "В каком часовом поясе находитесь? Нужен формат IANA, например Asia/Tbilisi."
-	case stepWeeklyAmount:
+	case setupStepWeeklyAmount:
 		return fmt.Sprintf("Какую сумму закладываете на неделю расчётного периода в %s?", f.currencyCode)
-	case stepConfirm:
+	case setupStepConfirm:
 		return fmt.Sprintf(
 			"Проверьте данные:\n"+
 				"Валюта: %s\n"+
@@ -288,22 +284,23 @@ func weekModeLabel(m period.WeekMode) string {
 
 func (f *setupFlow) keyboard() models.ReplyMarkup {
 	switch f.step {
-	case stepWeekMode:
+	case setupStepWeekMode:
 		return &models.InlineKeyboardMarkup{
 			InlineKeyboard: [][]models.InlineKeyboardButton{
-				{{Text: weekModeLabel(period.FromPeriodStart), CallbackData: CallbackWeekPrefix + string(period.FromPeriodStart)}},
-				{{Text: weekModeLabel(period.CalendarWeeks), CallbackData: CallbackWeekPrefix + string(period.CalendarWeeks)}},
+				{{Text: weekModeLabel(period.FromPeriodStart), CallbackData: callbackWeekPrefix + string(period.FromPeriodStart)}},
+				{{Text: weekModeLabel(period.CalendarWeeks), CallbackData: callbackWeekPrefix + string(period.CalendarWeeks)}},
 			},
 		}
-	case stepConfirm:
+	case setupStepConfirm:
 		return &models.InlineKeyboardMarkup{
 			InlineKeyboard: [][]models.InlineKeyboardButton{
 				{
-					{Text: "✅ Сохранить", CallbackData: CallbackConfirmPrefix + "true"},
-					{Text: "❌ Отмена", CallbackData: CallbackConfirmPrefix + "false"},
+					{Text: "✅ Сохранить", CallbackData: callbackConfirmPrefix + "true"},
+					{Text: "❌ Отмена", CallbackData: callbackConfirmPrefix + "false"},
 				},
 			},
 		}
+	default:
+		return nil
 	}
-	return nil
 }

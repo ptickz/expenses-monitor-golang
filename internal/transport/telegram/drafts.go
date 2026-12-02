@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -18,6 +19,7 @@ type draftKey struct {
 }
 
 type draft struct {
+	mu        sync.Mutex
 	authorID  int64
 	messageID int
 	timer     *time.Timer
@@ -65,6 +67,16 @@ func (s *drafts) start(chatID, userID int64, d *draft, onExpire func()) {
 	s.byChat[dKey] = d
 }
 
+func (t *Bot) startDraft(ctx context.Context, in incoming, d *draft) {
+	wctx := context.WithoutCancel(ctx)
+	t.drafts.start(in.chatID, in.userID, d, func() {
+		err := t.send(wctx, in.chatID, "Время вышло, начните заново")
+		if err != nil {
+			t.logger.WarnContext(wctx, "draft expired notice", slog.Any("err", err))
+		}
+	})
+}
+
 func (s *drafts) finish(chatID, userID int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -77,4 +89,24 @@ func (s *drafts) finish(chatID, userID int64) {
 		s.byChat[dKey].timer.Stop()
 		delete(s.byChat, dKey)
 	}
+}
+
+func (t *Bot) runDraft(ctx context.Context, d *draft, in incoming) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if t.drafts.get(in.chatID, in.userID) != d {
+		return nil
+	}
+	if in.kind == kindCallback {
+		if in.messageID != d.messageID {
+			t.answerCallback(ctx, in.callbackID, "Кнопка неактуальна")
+			return nil
+		}
+		t.answerCallback(ctx, in.callbackID, "")
+	}
+	done, err := d.flow.handle(ctx, t, d, in)
+	if done || err != nil {
+		t.drafts.finish(in.chatID, in.userID)
+	}
+	return err
 }

@@ -53,7 +53,7 @@ func (c *Core) Setup(ctx context.Context, i SetupInput, now time.Time) error {
 	}
 
 	y, m, d := now.In(loc).Date()
-	effectiveFrom := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	effectiveFrom := time.Date(y, m, d, 0, 0, 0, 0, loc)
 
 	return c.st.InTx(ctx, func(q *db.Queries) error {
 		check, err := q.IsConfigured(ctx)

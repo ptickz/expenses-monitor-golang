@@ -120,8 +120,12 @@ func TestSetup(t *testing.T) {
 	if startDay != 10 || weekMode != string(period.CalendarWeeks) || timeZone != "Asia/Tbilisi" {
 		t.Errorf("period settings = (%d, %s, %s), want (10, %s, Asia/Tbilisi)", startDay, weekMode, timeZone, period.CalendarWeeks)
 	}
-	if want := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC); !effectiveFrom.Equal(want) {
-		t.Errorf("effective_from = %s, want %s (today in the chosen zone)", effectiveFrom.Format(time.DateOnly), want.Format(time.DateOnly))
+	tbilisi, err := time.LoadLocation("Asia/Tbilisi")
+	if err != nil {
+		t.Fatalf("load location: %v", err)
+	}
+	if want := time.Date(2026, 11, 27, 0, 0, 0, 0, tbilisi); !effectiveFrom.Equal(want) {
+		t.Errorf("effective_from = %s, want %s (local midnight in the chosen zone)", effectiveFrom, want)
 	}
 	if contourTitle != "TBC" {
 		t.Errorf("budget contour = %q, want only TBC", contourTitle)

@@ -51,7 +51,7 @@ func (q *Queries) EnsureUnion(ctx context.Context, arg EnsureUnionParams) error 
 }
 
 const listSpendUnions = `-- name: ListSpendUnions :many
-SELECT acu.id, a.title, c.code, c.minor_units,
+SELECT acu.id, a.id AS account_id, a.title, a.is_savings, c.id AS currency_id, c.code, c.minor_units,
     EXISTS (
         SELECT 1 FROM period_settings_unions psu
         WHERE psu.union_id = acu.id AND psu.period_settings_id = (
@@ -70,7 +70,10 @@ ORDER BY in_contour DESC, a.is_savings, a.title, c.code
 
 type ListSpendUnionsRow struct {
 	ID         int32
+	AccountID  int32
 	Title      string
+	IsSavings  bool
+	CurrencyID int32
 	Code       string
 	MinorUnits int16
 	InContour  bool
@@ -87,7 +90,10 @@ func (q *Queries) ListSpendUnions(ctx context.Context, effectiveFrom time.Time) 
 		var i ListSpendUnionsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.AccountID,
 			&i.Title,
+			&i.IsSavings,
+			&i.CurrencyID,
 			&i.Code,
 			&i.MinorUnits,
 			&i.InContour,

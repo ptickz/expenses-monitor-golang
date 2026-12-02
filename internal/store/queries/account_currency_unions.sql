@@ -9,7 +9,7 @@ VALUES ($1, $2)
 ON CONFLICT (account_id, currency_id) DO NOTHING;
 
 -- name: ListSpendUnions :many
-SELECT acu.id, a.title, c.code, c.minor_units,
+SELECT acu.id, a.id AS account_id, a.title, a.is_savings, c.id AS currency_id, c.code, c.minor_units,
     EXISTS (
         SELECT 1 FROM period_settings_unions psu
         WHERE psu.union_id = acu.id AND psu.period_settings_id = (

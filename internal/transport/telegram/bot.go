@@ -51,18 +51,22 @@ func (t *Bot) Listen(ctx context.Context) {
 	t.api.Start(ctx)
 }
 
-func (t *Bot) reply(ctx context.Context, chatID int64, text string, markup models.ReplyMarkup) int {
+func (t *Bot) reply(ctx context.Context, chatID int64, text string, markup models.ReplyMarkup) (int, error) {
 	m, err := t.api.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:      chatID,
 		Text:        text,
 		ReplyMarkup: markup,
 	})
 	if err != nil {
-		t.logger.WarnContext(ctx, "send message", slog.Any("err", err))
-		return 0
+		return 0, fmt.Errorf("send message: %w", err)
 	}
 
-	return m.ID
+	return m.ID, nil
+}
+
+func (t *Bot) send(ctx context.Context, chatID int64, text string) error {
+	_, err := t.reply(ctx, chatID, text, nil)
+	return err
 }
 
 func (t *Bot) answerCallback(ctx context.Context, callbackID, text string) {
