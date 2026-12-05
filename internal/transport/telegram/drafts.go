@@ -11,6 +11,7 @@ const draftTTL = 10 * time.Minute
 
 type flow interface {
 	handle(ctx context.Context, t *Bot, d *draft, in incoming) (done bool, err error)
+	expectsText() bool
 }
 
 type draftKey struct {
@@ -24,6 +25,7 @@ type draft struct {
 	messageID int
 	timer     *time.Timer
 	flow      flow
+	notice    string
 }
 
 type drafts struct {
@@ -70,7 +72,10 @@ func (s *drafts) start(chatID, userID int64, d *draft, onExpire func()) {
 func (t *Bot) startDraft(ctx context.Context, in incoming, d *draft) {
 	wctx := context.WithoutCancel(ctx)
 	t.drafts.start(in.chatID, in.userID, d, func() {
-		err := t.send(wctx, in.chatID, "Время вышло, начните заново")
+		d.mu.Lock()
+		messageID := d.messageID
+		d.mu.Unlock()
+		err := t.edit(wctx, in.chatID, messageID, "⌛ Время вышло, начните заново", nil)
 		if err != nil {
 			t.logger.WarnContext(wctx, "draft expired notice", slog.Any("err", err))
 		}
@@ -94,19 +99,31 @@ func (s *drafts) finish(chatID, userID int64) {
 func (t *Bot) runDraft(ctx context.Context, d *draft, in incoming) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if t.drafts.get(in.chatID, in.userID) != d {
+
+	current := t.drafts.get(in.chatID, in.userID) == d
+	if in.kind == kindCallback && (!current || in.messageID != d.messageID) {
+		t.answerCallback(ctx, in.callbackID, staleButton)
 		return nil
 	}
-	if in.kind == kindCallback {
-		if in.messageID != d.messageID {
-			t.answerCallback(ctx, in.callbackID, "Кнопка неактуальна")
-			return nil
-		}
-		t.answerCallback(ctx, in.callbackID, "")
+	if !current {
+		return nil
 	}
+
+	if in.kind != kindCallback && !d.flow.expectsText() {
+		return nil
+	}
+
 	done, err := d.flow.handle(ctx, t, d, in)
+	if in.kind == kindCallback {
+		t.answerCallback(ctx, in.callbackID, d.notice)
+		d.notice = ""
+	}
+	if in.kind == kindText {
+		t.deleteMessage(ctx, in.chatID, in.messageID)
+	}
 	if done || err != nil {
 		t.drafts.finish(in.chatID, in.userID)
 	}
+
 	return err
 }

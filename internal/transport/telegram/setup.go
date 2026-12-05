@@ -304,3 +304,9 @@ func (f *setupFlow) keyboard() models.ReplyMarkup {
 		return nil
 	}
 }
+
+func (f *setupFlow) expectsText() bool {
+	return f.step == setupStepCurrency || f.step == setupStepStartDay ||
+		f.step == setupStepAccount || f.step == setupStepTimeZone ||
+		f.step == setupStepWeeklyAmount
+}

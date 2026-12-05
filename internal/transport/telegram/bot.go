@@ -2,8 +2,10 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -86,5 +88,31 @@ func (t *Bot) removeKeyboard(ctx context.Context, chatID int64, messageID int) {
 	})
 	if err != nil {
 		t.logger.WarnContext(ctx, "remove keyboard", slog.Any("err", err))
+	}
+}
+
+func (t *Bot) edit(ctx context.Context, chatID int64, messageID int, text string, markup models.ReplyMarkup) error {
+	_, err := t.api.EditMessageText(ctx, &bot.EditMessageTextParams{
+		ChatID:      chatID,
+		Text:        text,
+		MessageID:   messageID,
+		ReplyMarkup: markup,
+	})
+	if err != nil {
+		if errors.Is(err, bot.ErrorBadRequest) && strings.Contains(err.Error(), "message is not modified") {
+			return nil
+		}
+		return fmt.Errorf("edit message: %w", err)
+	}
+	return nil
+}
+
+func (t *Bot) deleteMessage(ctx context.Context, chatID int64, messageID int) {
+	_, err := t.api.DeleteMessage(ctx, &bot.DeleteMessageParams{
+		ChatID:    chatID,
+		MessageID: messageID,
+	})
+	if err != nil {
+		t.logger.WarnContext(ctx, "delete message", slog.Any("err", err))
 	}
 }

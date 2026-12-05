@@ -29,6 +29,7 @@ const (
 	callbackUnionPrefix  string = "spend:union:"
 	callbackFreePrefix   string = "spend:free:"
 	callbackReasonPrefix string = "spend:reason:"
+	callbackNoComment    string = "spend:comment:none"
 )
 
 type spendStep int
@@ -113,12 +114,10 @@ func (f *spendFlow) handle(ctx context.Context, t *Bot, d *draft, in incoming) (
 }
 
 func (f *spendFlow) onUnion(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
-	if in.kind != kindCallback {
-		return f.reject(ctx, t, d, in, incorrectInput)
-	}
 	unionInput, check := strings.CutPrefix(in.callbackData, callbackUnionPrefix)
 	if !check {
-		return false, fmt.Errorf("invalid callback data: %s", in.callbackData)
+		d.notice = staleButton
+		return false, nil
 	}
 	id, err := strconv.Atoi(unionInput)
 	if err != nil {
@@ -146,31 +145,32 @@ func (f *spendFlow) onUnion(ctx context.Context, t *Bot, d *draft, in incoming) 
 	if !f.inContour {
 		f.step = spendStepReason
 		f.commentMandatory = true
-		return f.ask(ctx, t, d, in)
+		return f.ask(ctx, t, d, in, "")
 	}
 
 	return f.next(ctx, t, d, in)
 }
 
 func (f *spendFlow) onAmount(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
+	if in.kind == kindCallback {
+		return f.reject(ctx, t, d, in, staleButton)
+	}
 	if in.kind != kindText {
 		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	_, err := money.ParseAmount(in.text, money.MaxMinorUnits)
 	if err != nil {
-		return f.reject(ctx, t, d, in, incorrectInput)
+		return f.reject(ctx, t, d, in, quote(in.text)+" — некорректная сумма")
 	}
 	f.amountText = in.text
 	return f.next(ctx, t, d, in)
 }
 
 func (f *spendFlow) onFree(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
-	if in.kind != kindCallback {
-		return f.reject(ctx, t, d, in, incorrectInput)
-	}
 	input, check := strings.CutPrefix(in.callbackData, callbackFreePrefix)
 	if !check {
-		return false, fmt.Errorf("invalid callback data: %s", in.callbackData)
+		d.notice = staleButton
+		return false, nil
 	}
 	switch input {
 	case "true":
@@ -187,12 +187,10 @@ func (f *spendFlow) onFree(ctx context.Context, t *Bot, d *draft, in incoming) (
 }
 
 func (f *spendFlow) onReason(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
-	if in.kind != kindCallback {
-		return f.reject(ctx, t, d, in, incorrectInput)
-	}
 	reasonInput, check := strings.CutPrefix(in.callbackData, callbackReasonPrefix)
 	if !check {
-		return false, fmt.Errorf("invalid callback data: %s", in.callbackData)
+		d.notice = staleButton
+		return false, nil
 	}
 	id, err := strconv.Atoi(reasonInput)
 	if err != nil {
@@ -213,13 +211,18 @@ func (f *spendFlow) onReason(ctx context.Context, t *Bot, d *draft, in incoming)
 }
 
 func (f *spendFlow) onComment(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
+	if in.kind == kindCallback {
+		if in.callbackData != callbackNoComment || f.commentMandatory {
+			d.notice = staleButton
+			return false, nil
+		}
+		f.comment = ""
+		return f.next(ctx, t, d, in)
+	}
 	if in.kind != kindText {
 		return f.reject(ctx, t, d, in, incorrectInput)
 	}
 	text := strings.TrimSpace(in.text)
-	if text == "." {
-		text = ""
-	}
 	if f.commentMandatory && text == "" {
 		return f.reject(ctx, t, d, in, "Комментарий обязателен при текущих параметрах платежа")
 	}
@@ -229,25 +232,22 @@ func (f *spendFlow) onComment(ctx context.Context, t *Bot, d *draft, in incoming
 }
 
 func (f *spendFlow) onConfirm(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
-	if in.kind != kindCallback {
-		return f.reject(ctx, t, d, in, incorrectInput)
-	}
-	t.removeKeyboard(ctx, in.chatID, in.messageID)
 	confirmInput, check := strings.CutPrefix(in.callbackData, callbackConfirmPrefix)
 	if !check {
-		return false, fmt.Errorf("unexpected confirm callback %q", in.callbackData)
+		d.notice = staleButton
+		return false, nil
 	}
 	switch confirmInput {
 	case "true":
-		return f.save(ctx, t, in)
+		return f.save(ctx, t, d, in)
 	case "false":
-		return true, t.send(ctx, in.chatID, "Заведение платежа отменено")
+		return true, f.finish(ctx, t, d, in, "❌ Заведение платежа отменено")
 	default:
 		return false, fmt.Errorf("unexpected confirm callback value %q", in.callbackData)
 	}
 }
 
-func (f *spendFlow) save(ctx context.Context, t *Bot, in incoming) (bool, error) {
+func (f *spendFlow) save(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
 	err := t.core.Spend(ctx, core.SpendInput{
 		AccountCurrencyUnionID: f.accountCurrencyUnionID,
 		Amount:                 f.amount,
@@ -259,37 +259,39 @@ func (f *spendFlow) save(ctx context.Context, t *Bot, in incoming) (bool, error)
 	}, time.Now())
 	if err != nil {
 		if errors.Is(err, core.ErrInvalidSpend) {
-			return true, t.send(ctx, in.chatID, coreCheckFailed)
+			return true, f.finish(ctx, t, d, in, "⚠️ "+coreCheckFailed)
 		}
 		if errors.Is(err, core.ErrDuplicateSpend) {
-			return true, t.send(ctx, in.chatID, "Платёж уже сохранён")
+			return true, f.finish(ctx, t, d, in, "✅ Платёж уже сохранён")
 		}
-		return true, errors.Join(err, t.send(ctx, in.chatID, "Не удалось сохранить, попробуйте позже"))
+		return true, errors.Join(err, f.finish(ctx, t, d, in, "⚠️ Не удалось сохранить, попробуйте позже"))
 	}
-	return true, t.send(ctx, in.chatID, "✅ Платёж сохранен")
+	return true, f.finish(ctx, t, d, in, "✅ Платёж сохранён")
+}
+
+func (f *spendFlow) finish(ctx context.Context, t *Bot, d *draft, in incoming, status string) error {
+	return t.edit(ctx, in.chatID, d.messageID, status+"\n\n"+f.summary(), nil)
 }
 
 func (f *spendFlow) reject(ctx context.Context, t *Bot, d *draft, in incoming, text string) (bool, error) {
-	err := t.send(ctx, in.chatID, text)
-	if err != nil {
-		return false, err
+	if in.kind == kindCallback {
+		d.notice = text
+		return f.ask(ctx, t, d, in, "")
 	}
-	return f.ask(ctx, t, d, in)
+	return f.ask(ctx, t, d, in, text)
 }
 
 func (f *spendFlow) next(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
 	f.step++
-	return f.ask(ctx, t, d, in)
+	return f.ask(ctx, t, d, in, "")
 }
 
-func (f *spendFlow) ask(ctx context.Context, t *Bot, d *draft, in incoming) (bool, error) {
-	messageID, err := t.reply(ctx, in.chatID, f.question(), f.keyboard())
-	if err != nil {
-		return false, err
+func (f *spendFlow) ask(ctx context.Context, t *Bot, d *draft, in incoming, warn string) (bool, error) {
+	text := f.question()
+	if warn != "" {
+		text = "⚠️ " + warn + "\n\n" + text
 	}
-	t.removeKeyboard(ctx, in.chatID, d.messageID)
-	d.messageID = messageID
-	return false, nil
+	return false, t.edit(ctx, in.chatID, d.messageID, text, f.keyboard())
 }
 
 func (f *spendFlow) question() string {
@@ -306,33 +308,37 @@ func (f *spendFlow) question() string {
 		if f.commentMandatory {
 			return "Введите комментарий."
 		}
-		return "Введите комментарий если нужен. Отправьте '.' если комментария нет."
+		return "Введите комментарий или нажмите «Без комментария»."
 	case spendStepConfirm:
-		resource := "Вне бюджета"
-		if f.inContour {
-			if f.isFree {
-				resource = "Из свободных"
-			} else {
-				resource = "Из недельных"
-			}
-		}
-
-		return fmt.Sprintf(
-			"Проверьте данные:\n"+
-				"Счёт: %s\n"+
-				"Сумма: %s\n"+
-				"Цель: %s\n"+
-				"Источник: %s\n"+
-				"Комментарий: %s",
-			fmt.Sprintf("<%s-%s>", f.accountTitle, f.currencyCode),
-			money.FormatAmount(f.amount, f.minorUnits),
-			f.reasonText,
-			resource,
-			cmp.Or(f.comment, "Отсутствует"),
-		)
+		return "Проверьте данные:\n" + f.summary()
 	default:
 		return ""
 	}
+}
+
+func (f *spendFlow) summary() string {
+	resource := "Вне бюджета"
+	if f.inContour {
+		if f.isFree {
+			resource = "Из свободных"
+		} else {
+			resource = "Из недельных"
+		}
+	}
+
+	return fmt.Sprintf(
+		"Счёт: <%s-%s>\n"+
+			"Сумма: %s\n"+
+			"Цель: %s\n"+
+			"Источник: %s\n"+
+			"Комментарий: %s",
+		f.accountTitle,
+		f.currencyCode,
+		money.FormatAmount(f.amount, f.minorUnits),
+		f.reasonText,
+		resource,
+		cmp.Or(f.comment, "Отсутствует"),
+	)
 }
 
 func (f *spendFlow) keyboard() models.ReplyMarkup {
@@ -378,6 +384,17 @@ func (f *spendFlow) keyboard() models.ReplyMarkup {
 			rows = append(rows, row)
 		}
 		return &models.InlineKeyboardMarkup{InlineKeyboard: rows}
+	case spendStepComment:
+		if f.commentMandatory {
+			return nil
+		}
+		return &models.InlineKeyboardMarkup{
+			InlineKeyboard: [][]models.InlineKeyboardButton{
+				{
+					{Text: "Без комментария", CallbackData: callbackNoComment},
+				},
+			},
+		}
 	case spendStepFree:
 		return &models.InlineKeyboardMarkup{
 			InlineKeyboard: [][]models.InlineKeyboardButton{
@@ -409,4 +426,8 @@ func reasonText(r core.ExpenseReason) string {
 	title += r.Title
 
 	return title
+}
+
+func (f *spendFlow) expectsText() bool {
+	return f.step == spendStepAmount || f.step == spendStepComment
 }
